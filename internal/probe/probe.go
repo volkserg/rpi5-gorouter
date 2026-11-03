@@ -74,8 +74,9 @@ func certOf(c *x509.Certificate) *Cert {
 
 // Resource проверяет ресурс: TCP-соединение с addr, для порта 443 —
 // TLS-рукопожатие с SNI name (так видно и обрыв после начала TLS), затем
-// запрос GET / и код ответа. 403 и 451 — неудача вида http: сервер
-// доступен, но отказывает в доступе (часто — по адресу клиента).
+// запрос GET /, код ответа и тело (до bodyMax). 403 и 451 — неудача вида
+// http: сервер доступен, но отказывает в доступе (часто — по адресу
+// клиента).
 func Resource(ctx context.Context, dial Dial, name string, addr netip.AddrPort) Path {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
@@ -123,7 +124,8 @@ func Resource(ctx context.Context, dial Dial, name string, addr netip.AddrPort) 
 		r.Connect, r.Cert = p.Connect, p.Cert
 		return r
 	}
-	line, err := bufio.NewReader(conn).ReadString('\n')
+	br := bufio.NewReader(conn)
+	line, err := br.ReadString('\n')
 	if err != nil && line == "" {
 		r := fail(err, "ответ", start)
 		r.Connect, r.Cert = p.Connect, p.Cert
@@ -144,8 +146,33 @@ func Resource(ctx context.Context, dial Dial, name string, addr netip.AddrPort) 
 		p.Error = fmt.Sprintf("сервер отказал в доступе (HTTP %d)", p.Status)
 		return p
 	}
+	// Тело ответа: поток может встать после заголовков или первых килобайт.
+	if p.Status > 0 {
+		resp, err := http.ReadResponse(bufio.NewReader(io.MultiReader(strings.NewReader(line), br)), nil)
+		var n int64
+		if err == nil {
+			n, err = io.Copy(io.Discard, io.LimitReader(resp.Body, bodyMax))
+		}
+		if err != nil {
+			r := fail(err, fmt.Sprintf("HTTP %d, ответ оборвался после %s", p.Status, size(n)), start)
+			r.Connect, r.Cert, r.Status = p.Connect, p.Cert, p.Status
+			return r
+		}
+		p.Total = ms(time.Since(start))
+	}
 	p.OK = true
 	return p
+}
+
+// bodyMax — сколько тела ответа дочитывать.
+const bodyMax = 64 << 10
+
+// size — объём для сообщения: байты или КБ.
+func size(n int64) string {
+	if n < 1024 {
+		return strconv.FormatInt(n, 10) + " Б"
+	}
+	return strconv.FormatInt(n>>10, 10) + " КБ"
 }
 
 // userAgent — без него многие серверы отвечают 403 любому запросу.

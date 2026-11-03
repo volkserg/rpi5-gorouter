@@ -69,6 +69,22 @@ func TestResourceHTTPStatus(t *testing.T) {
 	}
 }
 
+func TestResourceStall(t *testing.T) {
+	// Заголовки и начало тела пришли, дальше поток встал.
+	stall := pipeDial(func(s net.Conn) {
+		buf := make([]byte, 512)
+		s.Read(buf)
+		s.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n" + strings.Repeat("x", 2048)))
+		s.Read(buf)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	p := Resource(ctx, stall, "site.example", site)
+	if p.OK || p.Kind != "timeout" || p.Status != 200 || !strings.HasPrefix(p.Error, "HTTP 200, ответ оборвался после 2 КБ") {
+		t.Errorf("поток встал: %+v", p)
+	}
+}
+
 func TestResourceFailures(t *testing.T) {
 	refused := func(context.Context, netip.AddrPort) (net.Conn, error) {
 		return nil, &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}
