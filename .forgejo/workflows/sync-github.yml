@@ -1,0 +1,32 @@
+name: Sync to GitHub
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - '*'
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: rpi-host
+    steps:
+      - name: Push to GitHub (fast-forward only)
+        env:
+          FORGEJO_TOKEN: ${{ github.token }}
+          FORGEJO_HOST: ${{ vars.FORGEJO_HOST || 'forgejo:3000' }}
+          GH_TOKEN: ${{ secrets.GH_SYNC_TOKEN }}
+          GH_REPO: ${{ vars.GH_REPO || github.repository }}
+        run: |
+          set -eu
+          if [ -z "$GH_TOKEN" ]; then
+            echo "Error: GH_SYNC_TOKEN secret is not set" >&2
+            exit 1
+          fi
+
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+
+          git clone --bare "http://x-access-token:${FORGEJO_TOKEN}@${FORGEJO_HOST}/${GITHUB_REPOSITORY}.git" "$WORK_DIR"
+          git -C "$WORK_DIR" push "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" "${GITHUB_REF}:${GITHUB_REF}"
